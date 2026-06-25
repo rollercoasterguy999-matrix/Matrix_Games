@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Matrix_Tetris_Compiler.exe</title>
+<style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #010402;
+            color: #00ff41;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;      /* Force exactly full screen height */
+            width: 100vw;       /* Force exactly full screen width */
+            overflow: hidden;
+            user-select: none;
+        }
+
+        h1 {
+            margin: 0 0 5px 0;
+            font-size: 4vh;    /* Title scales relative to screen height */
+            letter-spacing: 3px;
+            text-shadow: 0 0 8px #00ff41;
+            text-align: center;
+        }
+
+        #game-container {
+            position: relative;
+            border: 2px solid #00ff41;
+            box-shadow: 0 0 25px rgba(0, 255, 65, 0.25);
+            background: #000;
+            max-height: 80vh;  /* Limits game container height to 80% of screen */
+            max-width: 95vw;   /* Limits game container width to 95% of screen */
+            aspect-ratio: inherit; /* Keeps the game's internal proportions */
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        canvas {
+            display: block;
+            max-height: 80vh;  /* Scales the canvas graphics dynamically down */
+            max-width: 100%;   /* Keeps horizontal boundaries uniform */
+            object-fit: contain; 
+        }
+
+        /* CRT Scanline Overlay Grid */
+        #game-container::after {
+            content: " ";
+            display: block;
+            position: absolute;
+            top: 0; left: 0; bottom: 0; right: 0;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.3) 50%);
+            z-index: 2;
+            background-size: 100% 4px;
+            pointer-events: none;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 15px;
+            left: 20px;
+            right: 20px;
+            display: flex;
+            justify-content: space-between;
+            font-weight: bold;
+            font-size: 14px;
+            z-index: 5;
+            text-shadow: 0 0 5px #000;
+        }
+
+        #screen-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.88);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 10;
+            cursor: pointer;
+        }
+
+        .overlay-title {
+            font-size: 22px;
+            letter-spacing: 2px;
+            margin-bottom: 15px;
+            font-weight: bold;
+            text-align: center;
+        }
+        
+        .overlay-title.start { color: #00ff41; text-shadow: 0 0 15px #00ff41; }
+        .overlay-title.over { color: #ff3333; text-shadow: 0 0 15px #ff3333; }
+
+        .overlay-sub {
+            font-size: 13px;
+            color: #ffffff;
+            opacity: 0.8;
+            text-align: center;
+            line-height: 1.6;
+        }
+
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <h1>[ CODENAME.COMPILER.EXE ]</h1>
+
+    <div id="game-container">
+        <canvas id="tetrisCanvas" width="320" height="640"></canvas>
+        
+        <div id="ui-layer">
+            <span id="score-display">LINES_COMPILED: 0</span>
+        </div>
+
+        <div id="screen-overlay" onclick="startGame()">
+            <div id="overlay-main-text" class="overlay-title start">INITIALIZE_STACK_ARRAY</div>
+            <div id="overlay-sub-text" class="overlay-sub">
+                ARROW KEYS or WASD to Navigate/Rotate<br>
+                SPACEBAR for Instant Compile
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('tetrisCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Matrix Arena Parameters
+        const COLS = 10;
+        const ROWS = 20;
+        const BLOCK_SIZE = 32;
+
+        let gameState = "START";
+        let score = 0;
+        let arena = [];
+        let dropCounter = 0;
+        let dropInterval = 1000; // Time in ms per step drop
+        let lastTime = 0;
+
+        // Tetromino shapes mapping data
+        const SHAPES = {
+            'I': [[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]],
+            'L': [[0,0,2],[2,2,2],[0,0,0]],
+            'J': [[3,0,0],[3,3,3],[0,0,0]],
+            'O': [[4,4],[4,4]],
+            'Z': [[5,5,0],[0,5,5],[0,0,0]],
+            'S': [[0,6,6],[6,6,0],[0,0,0]],
+            'T': [[0,7,0],[7,7,7],[0,0,0]]
+        };
+
+        const pieceTypes = ['I', 'L', 'J', 'O', 'Z', 'S', 'T'];
+
+        // Active Player Component
+        const player = {
+            matrix: null,
+            pos: { x: 0, y: 0 }
+        };
+
+        // Background digital data particles
+        let matrixDrops = [];
+        const chars = "0123456789日ﾊﾐﾋｰｳｼﾅﾓﾆｻﾜﾂｵﾘｱ";
+        for (let i = 0; i < 16; i++) {
+            matrixDrops.push({ x: i * 20, y: Math.random() * canvas.height, speed: Math.random() * 1.5 + 0.5 });
+        }
+
+        // Generate clean play field arena matrix
+        function createArena(w, h) {
+            const matrix = [];
+            while (h--) {
+                matrix.push(new Array(w).fill(0));
+            }
+            return matrix;
+        }
+
+        // Global Event Listeners for Navigation mapping
+        window.addEventListener('keydown', (e) => {
+            if (gameState !== "PLAYING") return;
+
+            if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+                movePiece(-1);
+            } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+                movePiece(1);
+            } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+                dropPiece();
+            } else if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+                rotatePiece();
+            } else if (e.key === ' ') {
+                e.preventDefault();
+                hardDrop();
+            }
+        });
+
+        function startGame() {
+            if (gameState === "START" || gameState === "GAMEOVER") {
+                arena = createArena(COLS, ROWS);
+                score = 0;
+                dropInterval = 1000;
+                document.getElementById('score-display').innerText = `LINES_COMPILED: ${score}`;
+                resetPlayerPiece();
+                gameState = "PLAYING";
+                document.getElementById('screen-overlay').classList.add('hidden');
+                lastTime = performance.now();
+                requestAnimationFrame(updateLoop);
+            }
+        }
+
+        function triggerGameOver() {
+            gameState = "GAMEOVER";
+            document.getElementById('overlay-main-text').innerText = "STACK_OVERFLOW.ERR";
+            document.getElementById('overlay-main-text').className = "overlay-title over";
+            document.getElementById('overlay-sub-text').innerHTML = `TOTAL ROW COMPILATIONS: ${score}<br>CLICK TO REBOOT MATRIX`;
+            document.getElementById('screen-overlay').classList.remove('hidden');
+        }
+
+        // General Movement mechanics
+        function movePiece(dir) {
+            player.pos.x += dir;
+            if (checkCollision()) {
+                player.pos.x -= dir;
+            }
+        }
+
+        function dropPiece() {
+            player.pos.y++;
+            if (checkCollision()) {
+                player.pos.y--;
+                lockPiece();
+                clearLines();
+                resetPlayerPiece();
+            }
+            dropCounter = 0;
+        }
+
+        function hardDrop() {
+            while (!checkCollision()) {
+                player.pos.y++;
+            }
+            player.pos.y--;
+            lockPiece();
+            clearLines();
+            resetPlayerPiece();
+            dropCounter = 0;
+        }
+
+        // Rotate matrix piece layout profile clockwise
+        function rotatePiece() {
+            const matrix = player.matrix;
+            for (let y = 0; y < matrix.length; ++y) {
+                for (let x = 0; x < y; ++x) {
+                    [matrix[x][y], matrix[y][x]] = [matrix[y][x], matrix[x][y]];
+                }
+            }
+            matrix.forEach(row => row.reverse());
+
+            // Wall kick compensation logic check
+            let offset = 1;
+            const originX = player.pos.x;
+            while (checkCollision()) {
+                player.pos.x += offset;
+                offset = -(offset + (offset > 0 ? 1 : -1));
+                if (offset > matrix[0].length) {
+                    // Revert rotation if failed to kick out safely
+                    for (let y = 0; y < matrix.length; ++y) {
+                        for (let x = 0; x < y; ++x) {
+                            [matrix[x][y], matrix[y][x]] = [matrix[y][x], matrix[x][y]];
+                        }
+                    }
+                    matrix.forEach(row => row.reverse());
+                    player.pos.x = originX;
+                    return;
+                }
+            }
+        }
+
+        // Structural collision detector logic
+        function checkCollision() {
+            const m = player.matrix;
+            const o = player.pos;
+            for (let y = 0; y < m.length; ++y) {
+                for (let x = 0; x < m[y].length; ++x) {
+                    if (m[y][x] !== 0 && (arena[y + o.y] === undefined || arena[y + o.y][x + o.x] === undefined || arena[y + o.y][x + o.x] !== 0)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        function lockPiece() {
+            player.matrix.forEach((row, y) => {
+                row.forEach((value, x) => {
+                    if (value !== 0) {
+                        arena[y + player.pos.y][x + player.pos.x] = value;
+                    }
+                });
+            });
+        }
+
+        function resetPlayerPiece() {
+            const randomType = pieceTypes[Math.floor(Math.random() * pieceTypes.length)];
+            player.matrix = JSON.parse(JSON.stringify(SHAPES[randomType])); // Deep clone matrix values
+            player.pos.y = 0;
+            player.pos.x = Math.floor(COLS / 2) - Math.floor(player.matrix[0].length / 2);
+
+            // Game over validation trigger if piece spawns collated inside grid blocks
+            if (checkCollision()) {
+                triggerGameOver();
+            }
+        }
+
+        function clearLines() {
+            let rowCount = 0;
+            outer: for (let y = arena.length - 1; y >= 0; --y) {
+                for (let x = 0; x < arena[y].length; ++x) {
+                    if (arena[y][x] === 0) {
+                        continue outer;
+                    }
+                }
+                const row = arena.splice(y, 1)[0].fill(0);
+                arena.unshift(row);
+                ++y;
+                rowCount++;
+            }
+            if (rowCount > 0) {
+                score += rowCount;
+                document.getElementById('score-display').innerText = `LINES_COMPILED: ${score}`;
+                // Scale difficulty drop speed interval incrementally
+                dropInterval = Math.max(150, 1000 - (score * 45));
+            }
+        }
+
+        // Logic framework process runner step
+        function updateLoop(time = 0) {
+            // Background Animation loop regardless of active game execution modes
+            for (let drop of matrixDrops) {
+                drop.y += drop.speed;
+                if (drop.y > canvas.height) drop.y = -20;
+            }
+
+            if (gameState === "PLAYING") {
+                const deltaTime = time - lastTime;
+                lastTime = time;
+
+                dropCounter += deltaTime;
+                if (dropCounter > dropInterval) {
+                    dropPiece();
+                }
+
+                draw();
+                requestAnimationFrame(updateLoop);
+            }
+        }
+
+        // Master Frame Matrix Painter Canvas
+        function drawMatrix(matrix, offset) {
+            matrix.forEach((row, y) => {
+                row.forEach((value, x) => {
+                    if (value !== 0) {
+                        ctx.save();
+                        ctx.translate((x + offset.x) * BLOCK_SIZE, (y + offset.y) * BLOCK_SIZE);
+
+                        // Block Design Core
+                        ctx.fillStyle = '#011202';
+                        ctx.strokeStyle = '#00ff41';
+                        ctx.lineWidth = 1.5;
+                        ctx.fillRect(2, 2, BLOCK_SIZE - 4, BLOCK_SIZE - 4);
+                        ctx.strokeRect(2, 2, BLOCK_SIZE - 4, BLOCK_SIZE - 4);
+
+                        // Decorative technical digital numbers inside blocks
+                        ctx.fillStyle = 'rgba(0, 255, 65, 0.4)';
+                        ctx.font = '11px monospace';
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText((x+y) % 2 === 0 ? "1" : "0", BLOCK_SIZE / 2, BLOCK_SIZE / 2 + 0.5);
+
+                        ctx.restore();
+                    }
+                });
+            });
+        }
+
+        function draw() {
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Print matrix background code streams
+            ctx.fillStyle = 'rgba(0, 255, 65, 0.05)';
+            ctx.font = '14px monospace';
+            for (let drop of matrixDrops) {
+                let char = chars[Math.floor(Math.random() * chars.length)];
+                ctx.fillText(char, drop.x, drop.y);
+            }
+
+            // Draw locked layout structures block array and current active tracking components
+            drawMatrix(arena, { x: 0, y: 0 });
+            drawMatrix(player.matrix, player.pos);
+
+            // Draw bounding guide wires mesh frames mapping grid
+            ctx.strokeStyle = 'rgba(0, 255, 65, 0.08)';
+            ctx.lineWidth = 1;
+            for (let c = 0; c <= COLS; c++) {
+                ctx.beginPath(); ctx.moveTo(c * BLOCK_SIZE, 0); ctx.lineTo(c * BLOCK_SIZE, canvas.height); ctx.stroke();
+            }
+            for (let r = 0; r <= ROWS; r++) {
+                ctx.beginPath(); ctx.moveTo(0, r * BLOCK_SIZE); ctx.lineTo(canvas.width, r * BLOCK_SIZE); ctx.stroke();
+            }
+        }
+
+        // Trigger starting frame render setup
+        draw();
+    </script>
+</body>
+</html>
